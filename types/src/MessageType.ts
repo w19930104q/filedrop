@@ -20,4 +20,5 @@ export enum MessageType {
 export enum ActionMessageActionType {
   ACCEPT = 'accept',
   CANCEL = 'cancel',
+  RESUME = 'resume',
 }

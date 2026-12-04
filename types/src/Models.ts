@@ -84,6 +84,8 @@ export interface TransferMessageModel extends TargetedMessageModel {
   fileType: string;
   clientId?: string;
   preview?: string;
+  resumeKey?: string;
+  lastModified?: number;
 }
 
 export interface ActionMessageModel extends TargetedMessageModel {
@@ -91,6 +93,7 @@ export interface ActionMessageModel extends TargetedMessageModel {
   transferId: string;
   action: ActionMessageActionType;
   clientId?: string;
+  offset?: number;
 }
 
 export interface NetworkMessageModel extends MessageModel {

@@ -25,6 +25,7 @@ export const TransferInfo: React.FC<TransferProps> = observer(({ transfer }) => 
 
   const elapsed = humanTime(transfer.timeElapsed());
   const left = humanTime(transfer.timeLeft());
+  const speed = transfer.speed();
 
   return (
     <li className={styles.transfer}>
@@ -51,7 +52,7 @@ export const TransferInfo: React.FC<TransferProps> = observer(({ transfer }) => 
           <span>{elapsed && t('transfers.elapsed', { time: elapsed })}</span>
           {inProgress && (
             <>
-              <span>{formatFileSize(transfer.speed()!)}/s</span>
+              {speed !== undefined && <span>{formatFileSize(speed)}/s</span>}
               <span>{left && t('transfers.left', { time: left })}</span>
             </>
           )}

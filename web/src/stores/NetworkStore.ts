@@ -1,5 +1,6 @@
 import {
   ActionMessageActionType,
+  type ActionMessageModel,
   type ClientModel,
   type ClientNameMessageModel,
   type Message,
@@ -9,11 +10,12 @@ import {
   type TransferMessageModel,
 } from '@filedrop/types';
 import { canvas } from 'imtool';
-import { makeAutoObservable, runInAction } from 'mobx';
+import { makeAutoObservable } from 'mobx';
 import { defaultAppName } from '../config.js';
 import { TransferState } from '../types/TransferState.js';
 import { deviceType } from '../utils/browser.js';
 import { getItem, setItem } from '../utils/storage.js';
+import { createTransferResumeKey } from '../utils/transfer.js';
 import { replaceUrlParameters } from '../utils/url.js';
 import type { Connection } from './Connection.js';
 import { settingsStore } from './SettingsStore.js';
@@ -31,6 +33,8 @@ export class NetworkStore {
 
   networkClients: Map<string, ClientModel> = new Map();
   transfers: Map<string, Transfer> = new Map();
+  private transferAliases: Map<string, string> = new Map();
+  private transferGroups: Map<string, string> = new Map();
 
   constructor(private connection: Connection) {
     makeAutoObservable(this);
@@ -74,6 +78,60 @@ export class NetworkStore {
 
   get clients() {
     return [...this.networkClients.values()].filter((client) => client.clientId !== this.connection.clientId);
+  }
+
+  getTransfer(id: string): Transfer | undefined {
+    return this.transfers.get(id) ?? this.transfers.get(this.transferAliases.get(id) ?? '');
+  }
+
+  private registerTransfer(transfer: Transfer, ...aliases: string[]) {
+    this.transfers.set(transfer.transferId, transfer);
+    this.transferAliases.set(transfer.transferId, transfer.transferId);
+    this.transferGroups.set(transfer.resumeKey, transfer.transferId);
+
+    for (const alias of aliases) {
+      if (alias && alias !== transfer.transferId) {
+        this.transferAliases.set(alias, transfer.transferId);
+      }
+    }
+  }
+
+  private aliasTransfer(transfer: Transfer, aliasId: string) {
+    if (aliasId && aliasId !== transfer.transferId) {
+      this.transferAliases.set(aliasId, transfer.transferId);
+    }
+  }
+
+  private findResumableTransfer(resumeKey: string, receiving: boolean): Transfer | undefined {
+    const groupedId = this.transferGroups.get(resumeKey);
+    const groupedTransfer = groupedId ? this.transfers.get(groupedId) : undefined;
+
+    if (
+      groupedTransfer &&
+      groupedTransfer.receiving === receiving &&
+      groupedTransfer.state !== TransferState.COMPLETE
+    ) {
+      return groupedTransfer;
+    }
+
+    return this.transferList.find(
+      (transfer) =>
+        transfer.resumeKey === resumeKey &&
+        transfer.receiving === receiving &&
+        transfer.state !== TransferState.COMPLETE,
+    );
+  }
+
+  private sendResumeResponse(transferId: string, targetId: string, offset: number) {
+    const message: ActionMessageModel = {
+      type: MessageType.ACTION,
+      transferId,
+      targetId,
+      action: ActionMessageActionType.RESUME,
+      offset,
+    };
+
+    this.connection.send(message);
   }
 
   updateTitle() {
@@ -143,28 +201,84 @@ export class NetworkStore {
   }
 
   private sendTransfer(settings: TransferSettings) {
-    const transfer = new Transfer(this, this.connection, settings);
+    const resumeKey =
+      settings.resumeKey ??
+      createTransferResumeKey(
+        settings.targetId,
+        settings.fileName,
+        settings.fileSize,
+        settings.fileType,
+        settings.lastModified ?? settings.file?.lastModified,
+      );
 
-    runInAction(() => {
-      this.transfers.set(transfer.transferId, transfer);
-    });
+    const existingTransfer = this.findResumableTransfer(resumeKey, false);
+    if (existingTransfer) {
+      existingTransfer.continueOutgoing(settings.file);
+      return existingTransfer;
+    }
 
-    const message: TransferMessageModel = {
-      type: MessageType.TRANSFER,
-      transferId: transfer.transferId,
-      fileName: transfer.fileName,
-      fileSize: transfer.fileSize,
-      fileType: transfer.fileType,
-      targetId: transfer.targetId,
-      preview: transfer.preview,
-    };
+    const transfer = new Transfer(this, this.connection, { ...settings, resumeKey });
+    this.registerTransfer(transfer);
+    transfer.announce();
 
-    this.connection.send(message);
+    return transfer;
   }
 
   removeTransfer(id: string) {
-    this.transfers.get(id)?.stop();
-    this.transfers.delete(id);
+    const canonicalId = this.transferAliases.get(id) ?? id;
+    const transfer = this.transfers.get(canonicalId) ?? this.transfers.get(id);
+
+    if (!transfer) {
+      return;
+    }
+
+    transfer.stop();
+    this.transfers.delete(transfer.transferId);
+
+    for (const [aliasId, aliasCanonicalId] of this.transferAliases) {
+      if (aliasCanonicalId === transfer.transferId) {
+        this.transferAliases.delete(aliasId);
+      }
+    }
+
+    if (this.transferGroups.get(transfer.resumeKey) === transfer.transferId) {
+      this.transferGroups.delete(transfer.resumeKey);
+    }
+  }
+
+  private handleTransferMessage(message: TransferMessageModel) {
+    const senderId = message.clientId;
+    if (!senderId) {
+      return;
+    }
+
+    const resumeKey =
+      message.resumeKey ??
+      createTransferResumeKey(senderId, message.fileName, message.fileSize, message.fileType, message.lastModified);
+
+    if (this.getTransfer(message.transferId)) {
+      return;
+    }
+
+    const existingTransfer = this.findResumableTransfer(resumeKey, true);
+    if (existingTransfer) {
+      this.aliasTransfer(existingTransfer, message.transferId);
+      this.sendResumeResponse(message.transferId, senderId, existingTransfer.receivedBytes);
+      return;
+    }
+
+    const transfer = new Transfer(this, this.connection, {
+      ...message,
+      targetId: senderId,
+      preview: message.preview?.startsWith('data:') ? message.preview : undefined,
+      resumeKey,
+      receiving: true,
+    });
+
+    this.registerTransfer(transfer);
+    if (settingsStore.settings.autoAccept) {
+      transfer.accept();
+    }
   }
 
   async onMessage(message: Message) {
@@ -223,19 +337,7 @@ export class NetworkStore {
         this.localNetworks = message.localNetworks;
         break;
       case MessageType.TRANSFER:
-        if (message.clientId) {
-          const transfer = new Transfer(this, this.connection, {
-            ...message,
-            targetId: message.clientId!,
-            preview: message.preview?.startsWith('data:') ? message.preview : undefined,
-            receiving: true,
-          });
-
-          this.transfers.set(transfer.transferId, transfer);
-          if (settingsStore.settings.autoAccept) {
-            transfer.accept();
-          }
-        }
+        this.handleTransferMessage(message);
         break;
       case MessageType.ACTION:
         switch (message.action) {
@@ -243,15 +345,28 @@ export class NetworkStore {
             this.removeTransfer(message.transferId);
             break;
           case ActionMessageActionType.ACCEPT:
-            this.transfers.get(message.transferId)?.start();
+            this.getTransfer(message.transferId)?.start();
             break;
+          case ActionMessageActionType.RESUME: {
+            const transfer = this.getTransfer(message.transferId);
+            if (!transfer) {
+              break;
+            }
+
+            if (transfer.receiving) {
+              transfer.handleResumeRequest(message.transferId, message.clientId ?? transfer.targetId);
+            } else {
+              transfer.handleResumeOffset(message.offset);
+            }
+            break;
+          }
         }
         break;
       case MessageType.RTC_DESCRIPTION:
-        this.transfers.get(message.transferId)?.start(message.data);
+        this.getTransfer(message.transferId)?.start(message.data);
         break;
       case MessageType.RTC_CANDIDATE:
-        this.transfers.get(message.transferId)?.addIceCandidate(message.data);
+        this.getTransfer(message.transferId)?.addIceCandidate(message.data);
         break;
     }
   }

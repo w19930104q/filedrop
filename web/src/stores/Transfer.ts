@@ -4,6 +4,7 @@ import {
   MessageType,
   type RTCCandidateMessageModel,
   type RTCDescriptionMessageModel,
+  type TransferMessageModel,
 } from '@filedrop/types';
 import { download, toString as fileToString } from 'fitool';
 import { fromImage } from 'imtool';
@@ -12,6 +13,7 @@ import { nanoid } from 'nanoid';
 import { TransferState } from '../types/TransferState.js';
 import { isClipboardItemSupported } from '../utils/browser.js';
 import { copy } from '../utils/copy.js';
+import { createTransferResumeKey, normalizeResumeOffset } from '../utils/transfer.js';
 import type { Connection } from './Connection.js';
 import type { NetworkStore } from './NetworkStore.js';
 import { settingsStore } from './SettingsStore.js';
@@ -24,6 +26,9 @@ export interface TransferSettings {
   fileType: string;
   preview?: string;
   transferId?: string;
+  resumeKey?: string;
+  lastModified?: number;
+  resumeOffset?: number;
   receiving: boolean;
 }
 
@@ -44,7 +49,15 @@ export class Transfer {
   fileType: string;
   preview: string | undefined;
   transferId: string;
+  resumeKey: string;
+  lastModified?: number;
   receiving: boolean;
+  resumeOffset = 0;
+  receivedChunks: ArrayBuffer[] = [];
+  receivedBytes = 0;
+
+  private sessionGeneration = 0;
+  private terminated = false;
 
   constructor(
     private network: NetworkStore,
@@ -54,6 +67,16 @@ export class Transfer {
     this.state = settings.receiving ? TransferState.INCOMING : TransferState.OUTGOING;
 
     this.transferId = settings.transferId ?? nanoid();
+    this.resumeKey =
+      settings.resumeKey ??
+      createTransferResumeKey(
+        settings.targetId,
+        settings.fileName,
+        settings.fileSize,
+        settings.fileType,
+        settings.lastModified ?? settings.file?.lastModified,
+      );
+    this.lastModified = settings.lastModified ?? settings.file?.lastModified;
     this.file = settings.file;
     this.targetId = settings.targetId;
     this.fileName = settings.fileName;
@@ -61,6 +84,12 @@ export class Transfer {
     this.fileType = settings.fileType;
     this.preview = settings.preview;
     this.receiving = settings.receiving;
+
+    if (settings.receiving) {
+      this.receivedBytes = normalizeResumeOffset(settings.resumeOffset ?? 0, this.fileSize);
+      this.resumeOffset = this.receivedBytes;
+      this.offset = this.receivedBytes || undefined;
+    }
 
     makeAutoObservable(this);
   }
@@ -120,9 +149,75 @@ export class Transfer {
   }
 
   cancel() {
+    this.terminated = true;
     this.stop();
     this.sendAction(ActionMessageActionType.CANCEL);
     this.network.removeTransfer(this.transferId);
+  }
+
+  /**
+   * Reuse an unfinished outgoing exchange when the same file is selected again.
+   * The receiver answers with the byte prefix it has already stored.
+   */
+  continueOutgoing(file?: File) {
+    if (this.receiving || this.terminated || this.state === TransferState.COMPLETE) {
+      return;
+    }
+
+    if (file) {
+      this.file = file;
+      this.lastModified = file.lastModified;
+    }
+
+    this.state = TransferState.CONNECTING;
+    this.moveToTop();
+    this.sendAction(ActionMessageActionType.RESUME);
+  }
+
+  handleResumeRequest(sessionId = this.transferId, peerId = this.targetId) {
+    if (!this.receiving || this.terminated) {
+      return;
+    }
+
+    this.state = TransferState.CONNECTING;
+    this.moveToTop();
+
+    const message: ActionMessageModel = {
+      type: MessageType.ACTION,
+      transferId: sessionId,
+      targetId: peerId,
+      action: ActionMessageActionType.RESUME,
+      offset: this.receivedBytes,
+    };
+    this.connection.send(message);
+  }
+
+  handleResumeOffset(offset: unknown) {
+    if (this.receiving || this.terminated) {
+      return;
+    }
+
+    this.resumeOffset = normalizeResumeOffset(offset, this.fileSize);
+    this.offset = this.resumeOffset || undefined;
+    this.state = TransferState.CONNECTING;
+    this.moveToTop();
+    void this.start();
+  }
+
+  announce() {
+    const message: TransferMessageModel = {
+      type: MessageType.TRANSFER,
+      transferId: this.transferId,
+      fileName: this.fileName,
+      fileSize: this.fileSize,
+      fileType: this.fileType,
+      targetId: this.targetId,
+      preview: this.preview,
+      resumeKey: this.resumeKey,
+      lastModified: this.lastModified,
+    };
+
+    this.connection.send(message);
   }
 
   accept() {
@@ -174,11 +269,16 @@ export class Transfer {
     const elapsed = this.timeElapsed();
     const offset = this.offset;
 
-    if (!elapsed || !offset) {
+    if (!elapsed || offset === undefined) {
       return undefined;
     }
 
-    return offset / elapsed;
+    const sessionBytes = Math.max(0, offset - this.resumeOffset);
+    if (!sessionBytes) {
+      return undefined;
+    }
+
+    return sessionBytes / elapsed;
   }
 
   uploadSpeed() {
@@ -209,12 +309,19 @@ export class Transfer {
   }
 
   private stateFailed() {
+    if (this.terminated || this.state === TransferState.COMPLETE) {
+      return;
+    }
+
     this.state = TransferState.FAILED;
-    this.offset = undefined;
     this.moveToTop();
   }
 
   private stateComplete(blob?: Blob) {
+    if (this.terminated) {
+      return;
+    }
+
     this.state = TransferState.COMPLETE;
     this.moveToTop();
 
@@ -240,6 +347,10 @@ export class Transfer {
     this.offset = offset;
   }
 
+  private setReceivedBytes(offset: number) {
+    this.receivedBytes = offset;
+  }
+
   private moveToTop() {
     this.sortTimestamp = Date.now();
   }
@@ -253,12 +364,28 @@ export class Transfer {
     }
   }
 
+  private closePeerConnection() {
+    const peerConnection = this.peerConnection;
+    this.peerConnection = undefined;
+
+    if (peerConnection) {
+      try {
+        peerConnection.close();
+      } catch {}
+    }
+  }
+
   private createConnection() {
+    this.closePeerConnection();
+
+    const generation = ++this.sessionGeneration;
     const connection = new RTCPeerConnection(this.network.rtcConfiguration);
     this.peerConnection = connection;
 
     connection.addEventListener('icecandidate', (e) => {
-      if (!e?.candidate) return;
+      if (!e?.candidate || generation !== this.sessionGeneration || this.terminated) {
+        return;
+      }
 
       const message: RTCCandidateMessageModel = {
         type: MessageType.RTC_CANDIDATE,
@@ -271,15 +398,16 @@ export class Transfer {
     });
 
     connection.addEventListener('iceconnectionstatechange', () => {
-      if (
-        (connection.iceConnectionState === 'failed' || connection.iceConnectionState === 'disconnected') &&
-        !this.isDone
-      ) {
+      if (generation !== this.sessionGeneration || this.terminated || this.isDone) {
+        return;
+      }
+
+      if (connection.iceConnectionState === 'failed' || connection.iceConnectionState === 'disconnected') {
         this.stateFailed();
       }
     });
 
-    return connection;
+    return { connection, generation };
   }
 
   async start(remoteDescription?: RTCSessionDescriptionInit) {
@@ -305,47 +433,74 @@ export class Transfer {
         return;
       }
 
-      const connection = this.createConnection();
+      const { connection, generation } = this.createConnection();
       await connection.setRemoteDescription(remoteDescription);
+      if (this.terminated || generation !== this.sessionGeneration) {
+        connection.close();
+        return;
+      }
+
       const answer = await connection.createAnswer();
       await connection.setLocalDescription(answer);
+      if (this.terminated || generation !== this.sessionGeneration) {
+        connection.close();
+        return;
+      }
+
       this.sendDescription(connection.localDescription!);
 
-      const buffer: BlobPart[] = [];
-      let offset = 0;
+      const chunks = this.receivedChunks;
+      let offset = this.receivedBytes;
+      this.resumeOffset = this.receivedBytes;
 
       connection.addEventListener('datachannel', (event) => {
         this.stateConnected();
+        this.stateInProgress(offset);
 
         const channel = event.channel;
         channel.binaryType = 'arraybuffer';
 
         channel.addEventListener('message', (event) => {
-          buffer.push(event.data);
-          offset += event.data.byteLength;
+          if (generation !== this.sessionGeneration || this.terminated) {
+            return;
+          }
+
+          const chunk = event.data as ArrayBuffer;
+          chunks.push(chunk);
+          offset += chunk.byteLength;
+          this.setReceivedBytes(offset);
           progressUpdate(offset);
 
           if (offset >= this.fileSize) {
-            this.stateComplete(new Blob(buffer, { type: this.fileType }));
+            this.stateComplete(new Blob(chunks, { type: this.fileType }));
             channel.close();
             connection.close();
           }
         });
 
         channel.addEventListener('close', () => {
+          if (generation !== this.sessionGeneration || this.terminated) {
+            return;
+          }
+
           if (offset < this.fileSize) {
             this.stateFailed();
           } else if (!this.isDone) {
-            this.stateComplete(new Blob(buffer, { type: this.fileType }));
+            this.stateComplete(new Blob(chunks, { type: this.fileType }));
             connection.close();
           }
         });
       });
     } else {
-      const connection = this.createConnection();
+      const { connection, generation } = this.createConnection();
       const file = this.file!;
+      const startOffset = this.resumeOffset;
 
       connection.addEventListener('negotiationneeded', async () => {
+        if (generation !== this.sessionGeneration || this.terminated) {
+          return;
+        }
+
         const offer = await connection.createOffer();
         await connection.setLocalDescription(offer);
         this.sendDescription(connection.localDescription!);
@@ -357,17 +512,25 @@ export class Transfer {
       channel.addEventListener('open', () => {
         const bufferSize = connection.sctp?.maxMessageSize || 65535;
         this.stateConnected();
+        this.stateInProgress(startOffset);
 
         const fileReader = new FileReader();
-        let offset = 0;
+        let offset = startOffset;
 
         const nextSlice = (currentOffset: number) => {
+          if (generation !== this.sessionGeneration || this.terminated) {
+            return;
+          }
+
           const slice = file.slice(currentOffset, currentOffset + bufferSize);
           fileReader.readAsArrayBuffer(slice);
         };
 
         fileReader.addEventListener('load', (e) => {
-          if (this.isDone) return;
+          if (generation !== this.sessionGeneration || this.terminated || this.isDone) {
+            return;
+          }
+
           const buffer = e.target!.result as ArrayBuffer;
 
           try {
@@ -393,10 +556,14 @@ export class Transfer {
         channel.bufferedAmountLowThreshold = bufferSize / 2;
         channel.addEventListener('bufferedamountlow', () => nextSlice(offset));
 
-        nextSlice(0);
+        nextSlice(startOffset);
       });
 
       channel.addEventListener('close', () => {
+        if (generation !== this.sessionGeneration || this.terminated) {
+          return;
+        }
+
         if (!this.isDone) {
           this.stateFailed();
         }
@@ -411,10 +578,7 @@ export class Transfer {
       URL.revokeObjectURL(this.blobUrl);
     }
 
-    if (this.peerConnection) {
-      try {
-        this.peerConnection.close();
-      } catch {}
-    }
+    this.terminated = true;
+    this.closePeerConnection();
   }
 }

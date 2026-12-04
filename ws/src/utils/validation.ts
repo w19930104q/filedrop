@@ -54,6 +54,8 @@ const transferMessageModelSchema = Joi.object({
   fileSize: Joi.number().required(),
   fileType: Joi.string().required(),
   preview: Joi.string().uri({ scheme: 'data' }).optional(),
+  resumeKey: Joi.string().max(64).optional(),
+  lastModified: Joi.number().integer().min(0).optional(),
 }).required();
 
 const validActions = Object.values(ActionMessageActionType);
@@ -64,6 +66,7 @@ const actionMessageModelSchema = Joi.object({
   action: Joi.string()
     .equal(...validActions)
     .required(),
+  offset: Joi.number().integer().min(0).optional(),
 }).required();
 
 const rtcDescriptionMessageModelSchema = Joi.object({
