@@ -21,6 +21,7 @@ export interface MessageModel {
 
 export interface TargetedMessageModel extends MessageModel {
   targetId: string;
+  networkName?: string;
 }
 
 export interface InitializeMessageModel extends MessageModel {
@@ -38,6 +39,7 @@ export interface ErrorMessageModel extends MessageModel {
   type: MessageType.ERROR;
   mode: 'network';
   reason: string;
+  networkName?: string;
 }
 
 export interface AppInfoMessageModel extends MessageModel {
@@ -124,6 +126,7 @@ export interface ChatMessageModel extends MessageModel {
   targetId: string;
   message: string;
   direct?: boolean;
+  networkName?: string;
 }
 
 export interface EncryptedMessageModel extends TargetedMessageModel {

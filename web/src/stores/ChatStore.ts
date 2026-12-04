@@ -5,6 +5,7 @@ import { nanoid } from 'nanoid';
 import { maxChatMessageLength } from '../config.js';
 import type { ChatItemModel } from '../types/Models.js';
 import type { Connection } from './Connection.js';
+import type { NetworkStore } from './NetworkStore.js';
 
 interface ChatChannel {
   channel: string;
@@ -28,7 +29,10 @@ export class ChatStore {
     return this.channelItems.get(this.currentChannel) || [];
   }
 
-  constructor(private connection: Connection) {
+  constructor(
+    private connection: Connection,
+    private network: NetworkStore,
+  ) {
     makeAutoObservable(this);
 
     connection.on('message', (message) => this.onMessage(message));
@@ -91,7 +95,7 @@ export class ChatStore {
     return this.visible || window.matchMedia('(min-width: 768px)').matches;
   }
 
-  private pushMessage(channel: string, senderId: string, message: string) {
+  private pushMessage(channel: string, senderId: string, message: string, networkName?: string) {
     if (!this.channelItems.has(channel)) {
       this.channelItems.set(channel, []);
     }
@@ -102,6 +106,7 @@ export class ChatStore {
       date: new Date(),
       clientId: senderId,
       message,
+      networkName,
     });
 
     if (!this.getVisible() || channel !== this.currentChannel) {
@@ -131,13 +136,18 @@ export class ChatStore {
       this.connection.send(message);
     }
 
-    this.pushMessage(this.currentChannel, this.connection.clientId!, body);
+    this.pushMessage(this.currentChannel, this.connection.clientId!, body, this.network.networkName?.toUpperCase());
   }
 
   async onMessage(message: Message) {
     switch (message.type) {
       case MessageType.CHAT:
-        this.pushMessage(message.direct ? message.clientId! : 'global', message.clientId!, message.message);
+        this.pushMessage(
+          message.direct ? message.clientId! : 'global',
+          message.clientId!,
+          message.message,
+          message.networkName,
+        );
         break;
     }
   }

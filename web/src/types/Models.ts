@@ -23,6 +23,7 @@ export interface ChatItemModel {
   date: Date;
   clientId: string;
   message: string;
+  networkName?: string;
 }
 
 export type TransferUpdateModel = Partial<TransferModel> & {

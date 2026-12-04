@@ -87,6 +87,7 @@ const encryptedMessageModelSchema = Joi.object({
   type: Joi.string().equal(MessageType.ENCRYPTED).required(),
   payload: Joi.string().base64().required(),
   targetId: Joi.string().hex().required(),
+  networkName: Joi.string().alphanum().max(10),
 }).required();
 
 export function isMessageModel(message: unknown): message is MessageModel {

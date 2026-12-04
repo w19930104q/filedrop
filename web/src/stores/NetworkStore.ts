@@ -28,6 +28,7 @@ export class NetworkStore {
   clientName?: string = getItem('clientName', undefined);
   networkName?: string = undefined;
   networkError?: string = undefined;
+  networkErrorRoom?: string = undefined;
 
   networkClients: Map<string, ClientModel> = new Map();
   transfers: Map<string, Transfer> = new Map();
@@ -131,6 +132,7 @@ export class NetworkStore {
       fileType: file.type || 'application/octet-stream',
       preview,
       receiving: false,
+      networkName: this.networkName?.toUpperCase(),
     };
 
     if (targetId === 'everyone') {
@@ -209,10 +211,12 @@ export class NetworkStore {
       case MessageType.ERROR:
         if (message.mode === 'network') {
           this.networkError = message.reason;
+          this.networkErrorRoom = message.networkName;
         }
         break;
       case MessageType.NETWORK:
         this.networkError = undefined;
+        this.networkErrorRoom = undefined;
         this.networkClients.clear();
 
         for (const client of message.clients) {
@@ -229,6 +233,7 @@ export class NetworkStore {
             targetId: message.clientId!,
             preview: message.preview?.startsWith('data:') ? message.preview : undefined,
             receiving: true,
+            networkName: message.networkName,
           });
 
           this.transfers.set(transfer.transferId, transfer);

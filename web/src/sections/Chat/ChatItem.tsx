@@ -63,6 +63,7 @@ export const ChatItem: React.FC<ChatItemProps> = observer(({ item, compact }) =>
         </div>
       )}
       <div className={styles.message} ref={messageRef}>
+        {item.networkName && <div className={styles.room}>{t('roomLabel', { networkName: item.networkName })}</div>}
         <Urlify>{item.message}</Urlify>
         <div className={styles.actions}>
           <CopyButton onClick={() => copy(item.message)} />

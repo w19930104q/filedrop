@@ -38,6 +38,9 @@ export const TransferInfo: React.FC<TransferProps> = observer(({ transfer }) => 
           </Tooltip>
         </div>
         {offset ? <progress value={offset / transfer.fileSize} max={1} /> : null}
+        {transfer.networkName && (
+          <div className={styles.room}>{t('roomLabel', { networkName: transfer.networkName })}</div>
+        )}
         <div className={styles.metadata}>
           <span>
             {formattedOffset

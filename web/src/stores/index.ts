@@ -6,5 +6,5 @@ import { NetworkStore } from './NetworkStore.js';
 export const connection = new Connection();
 export const applicationStore = new ApplicationStore(connection);
 export const networkStore = new NetworkStore(connection);
-export const chatStore = new ChatStore(connection);
+export const chatStore = new ChatStore(connection, networkStore);
 export { settingsStore } from './SettingsStore.js';

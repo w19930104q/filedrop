@@ -25,6 +25,7 @@ export interface TransferSettings {
   preview?: string;
   transferId?: string;
   receiving: boolean;
+  networkName?: string;
 }
 
 export class Transfer {
@@ -45,6 +46,7 @@ export class Transfer {
   preview: string | undefined;
   transferId: string;
   receiving: boolean;
+  networkName?: string;
 
   constructor(
     private network: NetworkStore,
@@ -61,6 +63,7 @@ export class Transfer {
     this.fileType = settings.fileType;
     this.preview = settings.preview;
     this.receiving = settings.receiving;
+    this.networkName = settings.networkName;
 
     makeAutoObservable(this);
   }

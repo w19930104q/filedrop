@@ -24,7 +24,10 @@ export const NetworkSection: React.FC = observer(() => {
     <>
       {!!networkStore.networkError && (
         <div className="subsection error">
-          <IoCloseCircle /> {t(`error.network.${networkStore.networkError}`)}
+          <IoCloseCircle />{' '}
+          {t(`error.network.${networkStore.networkError}`, {
+            networkName: networkStore.networkErrorRoom,
+          })}
         </div>
       )}
       <div className="subsection">

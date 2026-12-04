@@ -40,6 +40,7 @@
   "connect": "Open this page on your other device to copy files:",
   "localNetworks": "Local networks:",
   "you": "You",
+  "roomLabel": "Room: {{networkName}}",
   "edit": "Edit",
   "send": "Send",
   "share": "Share",
@@ -109,7 +110,7 @@
   },
   "error": {
     "network": {
-      "networkFull": "The network you have selected is full, please select a different network."
+      "networkFull": "Room {{networkName}} is full, please select a different room."
     }
   },
   "secure": "This instance ensures all data (file metadata, previews, chat) is encrypted between peers.",

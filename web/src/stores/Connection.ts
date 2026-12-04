@@ -115,6 +115,7 @@ export class Connection extends BasicEventEmitter<{ message: [message: Message] 
           const msg: EncryptedMessageModel = {
             type: MessageType.ENCRYPTED,
             targetId: message.targetId as string,
+            networkName: message.networkName,
             payload,
           };
 
@@ -200,6 +201,9 @@ export class Connection extends BasicEventEmitter<{ message: [message: Message] 
           if (json?.type) {
             if (message.clientId) {
               json.clientId = message.clientId;
+            }
+            if (message.networkName) {
+              json.networkName = message.networkName;
             }
 
             this.emit('message', json);

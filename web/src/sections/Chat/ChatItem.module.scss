@@ -44,6 +44,12 @@
   overflow: hidden;
   user-select: text;
 
+  .room {
+    margin-bottom: 4px;
+    font-size: 0.8rem;
+    color: var(--color-fg-soft);
+  }
+
   .actions {
     display: none;
     position: absolute;

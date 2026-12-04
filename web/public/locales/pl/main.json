@@ -97,6 +97,7 @@
     "settings": "Ustawienia"
   },
   "yourName": "Twoja nazwa",
+  "roomLabel": "Pokój: {{networkName}}",
   "desktopHint": "Wciśnij Ctrl+V aby wysłać zawartość schowka.",
   "sendFromClipboard": "Wyślij ze schowka",
   "disconnected": {
@@ -109,7 +110,7 @@
   },
   "error": {
     "network": {
-      "networkFull": "Wybrana sieć jest pełna, proszę wybrać inną sieć."
+      "networkFull": "Pokój {{networkName}} jest pełny, proszę wybrać inny pokój."
     }
   },
   "secure": "Ta instancja wymaga pełnego szyfrowania danych (metadane pliku, podglądy, czat) między członkami sieci.",

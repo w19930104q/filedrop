@@ -94,7 +94,7 @@ export class ClientManager {
       const count = this.getNetworkClients(name).length;
 
       if (count >= maxNetworkClients) {
-        this.sendError(client, 'network', 'networkFull');
+        this.sendError(client, 'network', 'networkFull', name);
         return;
       }
 
@@ -120,7 +120,7 @@ export class ClientManager {
       isTransferMessageModel(message) ||
       isChatMessageModel(message)
     ) {
-      this.sendMessage(client.clientId, message);
+      this.sendMessage(client, message);
     }
   }
 
@@ -134,16 +134,25 @@ export class ClientManager {
     this.removeClient(client);
   }
 
-  sendError(client: Client, mode: ErrorMessageModel['mode'], reason: string) {
+  sendError(client: Client, mode: ErrorMessageModel['mode'], reason: string, networkName?: string) {
     const message: ErrorMessageModel = {
       type: MessageType.ERROR,
       mode,
       reason,
+      networkName,
     };
     client.send(message);
   }
 
-  sendMessage(fromClientId: string, message: TargetedMessageModel) {
+  sendMessage(from: Client | string, message: TargetedMessageModel) {
+    const sender = typeof from === 'string' ? [...this.clients].find((client) => client.clientId === from) : from;
+
+    if (!sender) {
+      return;
+    }
+
+    const fromClientId = sender.clientId!;
+
     if (!message.targetId || message.targetId === fromClientId) {
       return;
     }
@@ -151,6 +160,7 @@ export class ClientManager {
     const data = {
       ...message,
       clientId: fromClientId,
+      networkName: sender.networkName,
     };
 
     const targets = [...this.clients].filter((c) => c.clientId === message.targetId);
