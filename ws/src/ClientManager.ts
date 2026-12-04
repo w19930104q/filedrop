@@ -91,9 +91,13 @@ export class ClientManager {
 
     if (isNetworkNameMessageModel(message)) {
       const name = message.networkName.toUpperCase();
-      const count = this.getNetworkClients(name).length;
+      const networkClients = this.getNetworkClients(name);
+      const isExistingIdentity = networkClients.some((networkClient) => networkClient.clientId === client.clientId);
 
-      if (count >= maxNetworkClients) {
+      // Multiple windows/tabs can use the same identity. Their connections are
+      // delivery endpoints for one room member, so a duplicate connection does
+      // not consume another member slot.
+      if (networkClients.length >= maxNetworkClients && !isExistingIdentity) {
         this.sendError(client, 'network', 'networkFull');
         return;
       }
@@ -153,8 +157,12 @@ export class ClientManager {
       clientId: fromClientId,
     };
 
-    const targets = [...this.clients].filter((c) => c.clientId === message.targetId);
+    const targets = this.getConnectionsByClientId(message.targetId);
     this.broadcast(data, targets);
+  }
+
+  getConnectionsByClientId(clientId: string): Client[] {
+    return [...this.clients].filter((client) => client.clientId === clientId);
   }
 
   sendLocalNetworksMessage(client: Client) {
@@ -171,14 +179,18 @@ export class ClientManager {
   getNetworkClients(networkName: string): Client[] {
     const clients = [...this.clients].filter((client) => client.networkName === networkName);
 
-    const uniqueClients: Client[] = [];
+    const uniqueClientsById = new Map<string, Client>();
 
     for (const client of clients) {
-      if (!uniqueClients.find((c) => c.clientId === client.clientId)) {
-        uniqueClients.push(client);
+      const clientId = client.clientId ?? '';
+      const existingClient = uniqueClientsById.get(clientId);
+
+      if (!existingClient || client.firstSeen.getTime() < existingClient.firstSeen.getTime()) {
+        uniqueClientsById.set(clientId, client);
       }
     }
 
+    const uniqueClients = [...uniqueClientsById.values()];
     uniqueClients.sort((a, b) => b.firstSeen.getTime() - a.firstSeen.getTime());
 
     return uniqueClients;
@@ -186,15 +198,18 @@ export class ClientManager {
 
   sendNetworkMessage(networkName: string) {
     const networkClients = this.getNetworkClients(networkName);
+    const networkConnections = [...this.clients].filter(
+      (client) => client.networkName === networkName && !!client.clientId,
+    );
 
-    networkClients.forEach((client) => {
+    networkConnections.forEach((recipient) => {
       try {
         const clients: ClientModel[] = networkClients.map((otherClient) => {
           return {
             clientId: otherClient.clientId!,
             clientName: otherClient.clientName,
             publicKey: otherClient.publicKey,
-            isLocal: otherClient.remoteAddress === client.remoteAddress,
+            isLocal: otherClient.remoteAddress === recipient.remoteAddress,
             deviceType: otherClient.deviceType,
           };
         });
@@ -204,7 +219,7 @@ export class ClientManager {
           clients,
         };
 
-        client.send(networkMessage);
+        recipient.send(networkMessage);
       } catch {}
     });
   }
